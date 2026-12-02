@@ -54,13 +54,38 @@ export default function CanvasBackground() {
 // Stars sit on a sky sphere around the camera. Each one gets a magnitude drawn
 // from a realistic number-count law (many faint stars, few bright ones), a
 // colour from a black-body temperature, and a soft PSF-like falloff instead of
-// a hard square. A share of the faint stars are concentrated along a tilted
-// band, over a faint pre-baked glow texture, to suggest the Milky Way. That is
-// two draw calls: one THREE.Points and one textured sky band.
+// a hard square.
+//
+// The Milky Way is built from three things that work together:
+//  1. A glow texture, baked once on the GPU at load, with mottled star clouds,
+//     a bright warm bulge, and sharp, filamentary dark dust lanes (including a
+//     "Great Rift" that splits the band near the core).
+//  2. Tens of thousands of very faint stars packed into the band. They are
+//     what makes it look grainy and resolved rather than like a smear of fog.
+//  3. Every star reads the baked texture in its vertex shader, so stars thin
+//     out inside the dust lanes and crowd into the bright clouds.
+//
+// Rendering is two draw calls: one THREE.Points and one textured sky band.
 // ---------------------------------------------------------------------------
 
 const SKY_RADIUS = 1000;
 const ROTATION_AXIS = new THREE.Vector3(1, 1, 1).normalize();
+// The glow texture spans galactic latitude -GLOW_LAT_SPAN..GLOW_LAT_SPAN.
+const GLOW_LAT_SPAN = Math.PI / 4;
+
+// Orientation of the galaxy. Local +Y is the galactic pole and local -X points
+// at the galactic centre. The band runs diagonally from the lower left of the
+// view to the upper right, with the bright core low on the left, away from the
+// text column.
+const GALAXY_QUATERNION = (() => {
+  const pole = new THREE.Vector3(0.6, -1, -0.06).normalize();
+  const toCore = new THREE.Vector3(-0.75, -0.45, -1);
+  toCore.addScaledVector(pole, -toCore.dot(pole)).normalize();
+  const x = toCore.clone().negate();
+  const z = new THREE.Vector3().crossVectors(x, pole);
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, pole, z));
+})();
+const GALAXY_INVERSE = GALAXY_QUATERNION.clone().invert();
 
 // Small deterministic PRNG so the sky looks the same on every visit.
 function mulberry32(seed: number) {
@@ -106,72 +131,89 @@ function sampleTemperature(rand: () => number) {
   return 3000 + rand() * 900; //                  M: red-orange
 }
 
-// Orientation of the galaxy. Local +Y is the galactic pole and local -X points
-// at the bright, thick bulge. The pole is chosen so the band runs diagonally
-// from the lower left of the view to the upper right, with the bulge low on
-// the left, away from the text column.
-const GALAXY_QUATERNION = (() => {
-  const pole = new THREE.Vector3(0.6, -1, -0.06).normalize();
-  const toBulge = new THREE.Vector3(-0.7, -0.4, -1);
-  toBulge.addScaledVector(pole, -toBulge.dot(pole)).normalize();
-  const x = toBulge.clone().negate();
-  const z = new THREE.Vector3().crossVectors(x, pole);
-  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, pole, z));
-})();
-
-// Galactic longitude/latitude (radians) to a unit vector in the local frame.
-// Matches THREE.SphereGeometry's parametrisation so stars and glow line up.
+// Galactic longitude/latitude (radians) to a unit vector in the galaxy's local
+// frame. Matches THREE.SphereGeometry's parametrisation so stars and the glow
+// texture line up.
 function galacticToLocal(lon: number, lat: number, out: THREE.Vector3) {
   return out.set(-Math.cos(lon) * Math.cos(lat), Math.sin(lat), Math.sin(lon) * Math.cos(lat));
 }
 
-// How thick the band is at a given longitude: fatter toward the bulge.
-function bandThickness(lon: number) {
-  return 1 + 1.3 * Math.pow(Math.max(Math.cos(lon), 0), 3);
+// Where a world-space direction lands on the glow texture.
+function glowUv(dir: THREE.Vector3) {
+  const local = dir.clone().normalize().applyQuaternion(GALAXY_INVERSE);
+  const lat = Math.asin(THREE.MathUtils.clamp(local.y, -1, 1));
+  let lon = Math.atan2(local.z, -local.x);
+  if (lon < 0) lon += Math.PI * 2;
+  return [lon / (Math.PI * 2), lat / (2 * GLOW_LAT_SPAN) + 0.5];
 }
 
-// Random direction, optionally squeezed toward the galactic plane.
-function sampleDirection(rand: () => number, bandWidth: number | null, out: THREE.Vector3) {
-  if (bandWidth === null) {
-    const z = rand() * 2 - 1;
-    const phi = rand() * Math.PI * 2;
-    const r = Math.sqrt(1 - z * z);
-    return out.set(r * Math.cos(phi), z, r * Math.sin(phi));
+// Angular half-thickness of the disk at a longitude: fatter toward the core.
+function diskSigma(lon: number) {
+  const fromCore = Math.atan2(Math.sin(lon), Math.cos(lon));
+  return 0.07 + 0.08 * Math.exp(-(fromCore * fromCore) / (2 * 0.5 * 0.5));
+}
+
+function randomSphereDirection(rand: () => number, out: THREE.Vector3) {
+  const z = rand() * 2 - 1;
+  const phi = rand() * Math.PI * 2;
+  const r = Math.sqrt(1 - z * z);
+  return out.set(r * Math.cos(phi), z, r * Math.sin(phi));
+}
+
+function randomBandDirection(rand: () => number, out: THREE.Vector3) {
+  // Favour longitudes near the core, where the band is densest.
+  let lon = 0;
+  for (let tries = 0; tries < 8; tries++) {
+    lon = rand() * Math.PI * 2;
+    if (rand() < 0.35 + 0.65 * Math.pow(Math.max(Math.cos(lon), 0), 2)) break;
   }
-  const lon = rand() * Math.PI * 2;
-  const lat = gaussian(rand) * bandWidth * bandThickness(lon);
+  const lat = gaussian(rand) * diskSigma(lon) * 0.9;
   return galacticToLocal(lon, lat, out).applyQuaternion(GALAXY_QUATERNION);
 }
 
-function buildStars(count: number) {
+function buildStars(fieldCount: number, bandCount: number) {
+  const count = fieldCount + bandCount;
   const rand = mulberry32(1337);
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
   const brightness = new Float32Array(count);
   const twinkle = new Float32Array(count * 2);
+  const uvs = new Float32Array(count * 2);
+  const glowWeight = new Float32Array(count);
   const dir = new THREE.Vector3();
   const white = new THREE.Color(1, 1, 1);
 
   for (let i = 0; i < count; i++) {
-    const inBand = rand() < 0.45;
-    sampleDirection(rand, inBand ? 0.11 : null, dir).multiplyScalar(SKY_RADIUS);
-    positions.set([dir.x, dir.y, dir.z], i * 3);
+    const isBandStar = i >= fieldCount;
+    // A fifth of the ordinary stars also hug the plane, as real ones do.
+    if (isBandStar || rand() < 0.2) randomBandDirection(rand, dir);
+    else randomSphereDirection(rand, dir);
+    positions.set([dir.x * SKY_RADIUS, dir.y * SKY_RADIUS, dir.z * SKY_RADIUS], i * 3);
+    uvs.set(glowUv(dir), i * 2);
 
-    // N(<m) ∝ 10^(0.5 m): invert the CDF so faint stars dominate.
-    const mMin = -1.2;
-    const mMax = inBand ? 7.5 : 6.8;
-    const span = Math.pow(10, 0.5 * mMax) - Math.pow(10, 0.5 * mMin);
-    const m = 2 * Math.log10(Math.pow(10, 0.5 * mMin) + rand() * span);
+    let m: number;
+    if (isBandStar) {
+      // The unresolved-looking background of the band: magnitude 6.5 to 9.
+      m = 6.5 + 2.5 * Math.pow(rand(), 0.6);
+    } else {
+      // N(<m) ∝ 10^(0.5 m): invert the CDF so faint stars dominate.
+      const mMin = -1.2;
+      const mMax = 7;
+      const span = Math.pow(10, 0.5 * mMax) - Math.pow(10, 0.5 * mMin);
+      m = 2 * Math.log10(Math.pow(10, 0.5 * mMin) + rand() * span);
+    }
     // Linear flux relative to a magnitude-4.5 star, compressed so the range
     // fits on a screen without the brightest stars blowing out.
     const flux = Math.pow(10, -0.4 * (m - 4.5));
     brightness[i] = Math.pow(flux, 0.55);
+    // How much the star follows the glow texture: band stars fully (they
+    // trace the clouds), ordinary stars only through dust dimming.
+    glowWeight[i] = isBandStar ? 1 : 0;
 
     // The eye sees star colours as pale tints, so blend toward white.
-    const tint = blackbody(sampleTemperature(rand)).lerp(white, 0.35);
+    const tint = blackbody(sampleTemperature(rand)).lerp(white, isBandStar ? 0.5 : 0.35);
     colors.set([tint.r, tint.g, tint.b], i * 3);
 
-    // Twinkle phase and speed.
     twinkle[i * 2] = rand() * Math.PI * 2;
     twinkle[i * 2 + 1] = 0.6 + rand() * 1.8;
   }
@@ -181,96 +223,211 @@ function buildStars(count: number) {
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.setAttribute('brightness', new THREE.BufferAttribute(brightness, 1));
   geometry.setAttribute('twinkle', new THREE.BufferAttribute(twinkle, 2));
+  geometry.setAttribute('glowUv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('glowWeight', new THREE.BufferAttribute(glowWeight, 1));
   return geometry;
 }
 
-// Bakes the diffuse glow of the Milky Way into a small texture once, so drawing
-// it costs one texture lookup per pixel. The texture spans galactic latitude
-// -LAT_SPAN..LAT_SPAN and wraps seamlessly in longitude.
-const GLOW_LAT_SPAN = Math.PI / 4;
+// --- Milky Way glow, baked once into a render target ------------------------
 
-function hash3(x: number, y: number, z: number) {
-  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
+// 3D simplex noise by Ian McEwan / Ashima Arts (MIT), sampled on the unit
+// sphere so the texture wraps without a seam.
+const simplexNoise = /* glsl */ `
+  vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+  vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+  vec4 permute(vec4 x) { return mod289(((x * 34.0) + 10.0) * x); }
+  vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
 
-function valueNoise3(x: number, y: number, z: number) {
-  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
-  const xf = x - xi, yf = y - yi, zf = z - zi;
-  const s = (t: number) => t * t * (3 - 2 * t);
-  const u = s(xf), v = s(yf), w = s(zf);
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-  const c = (dx: number, dy: number, dz: number) => hash3(xi + dx, yi + dy, zi + dz);
-  return lerp(
-    lerp(lerp(c(0, 0, 0), c(1, 0, 0), u), lerp(c(0, 1, 0), c(1, 1, 0), u), v),
-    lerp(lerp(c(0, 0, 1), c(1, 0, 1), u), lerp(c(0, 1, 1), c(1, 1, 1), u), v),
-    w,
-  );
-}
-
-function fbm(x: number, y: number, z: number) {
-  let sum = 0, amp = 0.5, freq = 1;
-  for (let o = 0; o < 5; o++) {
-    sum += amp * valueNoise3(x * freq, y * freq, z * freq);
-    freq *= 2.03;
-    amp *= 0.5;
+  float snoise(vec3 v) {
+    const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+    const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+    vec3 i = floor(v + dot(v, C.yyy));
+    vec3 x0 = v - i + dot(i, C.xxx);
+    vec3 g = step(x0.yzx, x0.xyz);
+    vec3 l = 1.0 - g;
+    vec3 i1 = min(g.xyz, l.zxy);
+    vec3 i2 = max(g.xyz, l.zxy);
+    vec3 x1 = x0 - i1 + C.xxx;
+    vec3 x2 = x0 - i2 + C.yyy;
+    vec3 x3 = x0 - D.yyy;
+    i = mod289(i);
+    vec4 p = permute(permute(permute(
+      i.z + vec4(0.0, i1.z, i2.z, 1.0))
+      + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+      + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+    float n_ = 0.142857142857;
+    vec3 ns = n_ * D.wyz - D.xzx;
+    vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+    vec4 x_ = floor(j * ns.z);
+    vec4 y_ = floor(j - 7.0 * x_);
+    vec4 x = x_ * ns.x + ns.yyyy;
+    vec4 y = y_ * ns.x + ns.yyyy;
+    vec4 h = 1.0 - abs(x) - abs(y);
+    vec4 b0 = vec4(x.xy, y.xy);
+    vec4 b1 = vec4(x.zw, y.zw);
+    vec4 s0 = floor(b0) * 2.0 + 1.0;
+    vec4 s1 = floor(b1) * 2.0 + 1.0;
+    vec4 sh = -step(h, vec4(0.0));
+    vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+    vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+    vec3 p0 = vec3(a0.xy, h.x);
+    vec3 p1 = vec3(a0.zw, h.y);
+    vec3 p2 = vec3(a1.xy, h.z);
+    vec3 p3 = vec3(a1.zw, h.w);
+    vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+    p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+    vec4 m = max(0.5 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+    m = m * m;
+    return 105.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
   }
-  return sum;
-}
 
-function buildGlowTexture(width: number, height: number) {
-  const data = new Uint8Array(width * height * 4);
-  const rand = mulberry32(7);
-  const warm = [0.98, 0.88, 0.76];
-  const cool = [0.62, 0.72, 1.0];
-
-  for (let y = 0; y < height; y++) {
-    // Row 0 is the top of the texture (north galactic latitude).
-    const lat = (0.5 - (y + 0.5) / height) * 2 * GLOW_LAT_SPAN;
-    for (let x = 0; x < width; x++) {
-      const lon = ((x + 0.5) / width) * Math.PI * 2;
-      const thick = bandThickness(lon);
-      // Sample noise on a cylinder so longitude wraps without a seam.
-      const cx = Math.cos(lon) * 3, cz = Math.sin(lon) * 3, cy = lat * 6;
-      const clouds = fbm(cx + 11, cy, cz);
-      const fine = fbm(cx * 3 + 5, cy * 3, cz * 3);
-      const sigma = 0.1 * thick;
-      const wobble = (clouds - 0.5) * 0.12;
-      let band = Math.exp(-((lat + wobble) ** 2) / (2 * sigma * sigma));
-      band *= Math.max(0, 0.15 + 1.6 * clouds * clouds * clouds + 0.35 * (fine - 0.5));
-      // Dark dust lane slightly off the midplane, patchy.
-      const lane = Math.exp(-((lat - 0.015 - wobble * 0.5) ** 2) / (2 * (0.025 * thick) ** 2));
-      band *= 1 - 0.65 * lane * Math.min(1, fbm(cx * 2 + 3, cy * 2 + 9, cz * 2) * 1.6);
-      // Brighter, warmer toward the galactic centre.
-      const centre = Math.pow(Math.max(Math.cos(lon), 0), 2);
-      band *= 0.55 + 0.9 * centre;
-      // Fade out before the texture's edge.
-      band *= 1 - Math.pow(Math.abs(lat) / GLOW_LAT_SPAN, 4);
-      const t = Math.min(1, 0.15 + 0.75 * centre);
-      const i = (y * width + x) * 4;
-      for (let k = 0; k < 3; k++) {
-        const col = cool[k] + (warm[k] - cool[k]) * t;
-        // Small random dither hides 8-bit banding once the glow is dimmed.
-        data[i + k] = Math.max(0, Math.min(255, Math.round(band * col * 200 + (rand() - 0.5) * 2)));
-      }
-      data[i + 3] = 255;
+  // Fractal noise in 0..1.
+  float fbm(vec3 p, int octaves) {
+    float sum = 0.0, amp = 0.5;
+    for (int i = 0; i < 7; i++) {
+      if (i >= octaves) break;
+      sum += amp * snoise(p);
+      p = p * 2.07 + vec3(17.1, 3.7, 9.2);
+      amp *= 0.5;
     }
+    return 0.5 + 0.5 * sum;
   }
 
-  const texture = new THREE.DataTexture(data, width, height);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.magFilter = THREE.LinearFilter;
-  texture.minFilter = THREE.LinearFilter;
-  texture.flipY = false;
-  texture.needsUpdate = true;
-  return texture;
+  // Sharp-crested noise, good for filamentary dust.
+  float ridged(vec3 p, int octaves) {
+    float sum = 0.0, amp = 0.5;
+    for (int i = 0; i < 7; i++) {
+      if (i >= octaves) break;
+      sum += amp * (1.0 - abs(snoise(p)));
+      p = p * 2.13 + vec3(5.3, 11.9, 2.1);
+      amp *= 0.5;
+    }
+    return sum;
+  }
+`;
+
+const bakeVertexShader = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const bakeFragmentShader = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  uniform float uLatSpan;
+  ${simplexNoise}
+
+  void main() {
+    const float PI = 3.14159265;
+    float lon = vUv.x * 2.0 * PI;
+    float lat = (vUv.y - 0.5) * 2.0 * uLatSpan;
+    // Signed longitude from the galactic centre, -PI..PI.
+    float fromCore = atan(sin(lon), cos(lon));
+    vec3 p = vec3(-cos(lon) * cos(lat), sin(lat), sin(lon) * cos(lat));
+
+    // Domain warp so every structure is irregular instead of noise-shaped.
+    vec3 warp = vec3(fbm(p * 2.5, 4), fbm(p * 2.5 + 7.3, 4), fbm(p * 2.5 + 13.1, 4)) - 0.5;
+    vec3 q = p + warp * 0.35;
+
+    float coreness = exp(-fromCore * fromCore / (2.0 * 0.5 * 0.5));
+    float sigma = 0.07 + 0.08 * coreness;
+    float latW = lat + (fbm(q * 3.0, 4) - 0.5) * 0.06;
+
+    // The disk, with the brightness piled up in clumpy star clouds.
+    float disk = exp(-latW * latW / (2.0 * sigma * sigma));
+    float clouds = fbm(q * 7.0, 6);
+    float clumps = pow(clamp(clouds * 1.25 - 0.15, 0.0, 1.0), 2.4);
+    float grain = fbm(p * 60.0, 3);
+    float light = disk * (0.18 + 1.6 * clumps) * (0.8 + 0.4 * grain);
+
+    // A faint, wide halo of unresolved stars so the band has soft shoulders.
+    light += 0.12 * exp(-lat * lat / (2.0 * (sigma * 2.6) * (sigma * 2.6)));
+
+    // The bulge: a bright, warm, slightly flattened glow around the centre.
+    float bulge = exp(-(fromCore * fromCore) / (2.0 * 0.22 * 0.22) - (lat * lat) / (2.0 * 0.13 * 0.13));
+    light += bulge * (1.1 + 0.6 * clouds);
+    light *= 0.45 + 0.75 * coreness;
+
+    // Dust. Filaments everywhere near the plane, plus the Great Rift: a long
+    // dark lane that wanders just off the midplane and splits the band on one
+    // side of the core.
+    float filaments = smoothstep(0.66, 0.88, ridged(q * 5.0, 5));
+    float patches = smoothstep(0.5, 0.75, fbm(q * 4.0 + 3.0, 5));
+    float nearPlane = exp(-latW * latW / (2.0 * (sigma * 0.75) * (sigma * 0.75)));
+    float riftLat = 0.012 + 0.02 * sin(fromCore * 2.3 + 0.7);
+    float riftWidth = (0.012 + 0.018 * fbm(q * 6.0, 4)) * (1.0 + 1.5 * coreness);
+    float riftSpan = smoothstep(-0.6, -0.1, fromCore) * (1.0 - smoothstep(1.6, 2.4, fromCore));
+    float rift = exp(-pow((latW - riftLat) / riftWidth, 2.0)) * riftSpan;
+    rift *= 0.55 + 0.6 * fbm(q * 9.0, 4);
+    float dust = clamp(nearPlane * max(filaments * 0.85, patches * 0.6) + rift, 0.0, 1.0);
+    float transmission = 1.0 - 0.85 * dust;
+
+    // Colour: warm cream toward the bulge, cooler blue-white in the outer
+    // star clouds, a hint of reddening at the dust edges, and a few faint
+    // pink emission patches.
+    vec3 warm = vec3(1.0, 0.82, 0.62);
+    vec3 cream = vec3(0.9, 0.91, 0.95);
+    vec3 cool = vec3(0.68, 0.78, 1.0);
+    vec3 col = mix(cool, cream, smoothstep(0.1, 0.6, clumps + coreness * 0.4));
+    col = mix(col, warm, clamp(bulge * 1.2 + coreness * 0.12, 0.0, 1.0));
+    col = mix(col, vec3(1.0, 0.72, 0.55), dust * 0.35);
+    float hii = smoothstep(0.78, 0.92, fbm(q * 14.0 + 21.0, 4)) * nearPlane;
+    col += vec3(0.5, 0.08, 0.18) * hii;
+
+    // Fade out well before the texture's top and bottom edges.
+    float edge = 1.0 - smoothstep(0.55, 0.95, abs(lat) / uLatSpan);
+    gl_FragColor = vec4(col * light * transmission * edge * 0.8, transmission);
+  }
+`;
+
+function createGlowBaker(width: number, height: number) {
+  const target = new THREE.WebGLRenderTarget(width, height, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+  });
+  target.texture.wrapS = THREE.RepeatWrapping;
+  const material = new THREE.ShaderMaterial({
+    uniforms: { uLatSpan: { value: GLOW_LAT_SPAN } },
+    vertexShader: bakeVertexShader,
+    fragmentShader: bakeFragmentShader,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  quad.frustumCulled = false;
+  const scene = new THREE.Scene();
+  scene.add(quad);
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  return {
+    texture: target.texture,
+    bake(gl: THREE.WebGLRenderer) {
+      const previous = gl.getRenderTarget();
+      gl.setRenderTarget(target);
+      gl.render(scene, camera);
+      gl.setRenderTarget(previous);
+    },
+    dispose() {
+      target.dispose();
+      material.dispose();
+      quad.geometry.dispose();
+    },
+  };
 }
+
+// --- Shaders used every frame ------------------------------------------------
 
 const starVertexShader = /* glsl */ `
   attribute vec3 color;
   attribute float brightness;
   attribute vec2 twinkle;
+  attribute vec2 glowUv;
+  attribute float glowWeight;
+  uniform sampler2D uGlow;
   uniform float uTime;
   uniform float uPixelRatio;
   varying vec3 vColor;
@@ -278,19 +435,30 @@ const starVertexShader = /* glsl */ `
   varying float vSize;
 
   void main() {
+    // Read the Milky Way at this star: dust (alpha) hides stars behind it, and
+    // band stars are only visible where the star clouds are bright.
+    float inside = step(0.0, glowUv.y) * step(glowUv.y, 1.0);
+    vec4 glow = texture2D(uGlow, vec2(glowUv.x, clamp(glowUv.y, 0.0, 1.0)));
+    float transmission = mix(1.0, glow.a, inside);
+    float cloud = dot(glow.rgb, vec3(0.33)) * inside;
+    float cloudBoost = mix(1.0, smoothstep(0.02, 0.5, cloud) * 1.6, glowWeight);
+    float b = brightness * mix(0.15, 1.0, transmission) * cloudBoost;
+
     // Atmospheric scintillation: two incommensurate sines per star, stronger
     // on faint stars (bright ones mostly hold steady to the eye).
     float t = uTime * twinkle.y + twinkle.x;
     float flicker = 0.5 * sin(t) + 0.5 * sin(t * 2.37 + 1.3);
-    float amount = mix(0.3, 0.1, clamp(brightness / 4.0, 0.0, 1.0));
-    vIntensity = brightness * (1.0 + amount * flicker);
+    float amount = mix(0.3, 0.1, clamp(b / 4.0, 0.0, 1.0));
+    vIntensity = b * (1.0 + amount * flicker);
     vColor = color;
 
     // Sprite size in CSS px: room for the halo on brighter stars.
-    float sizePx = 3.0 + 4.5 * sqrt(brightness);
+    float sizePx = 3.0 + 4.5 * sqrt(b);
     vSize = sizePx;
     gl_PointSize = sizePx * uPixelRatio;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    // Skip invisible stars entirely.
+    if (b < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
 `;
 
@@ -336,24 +504,27 @@ function StarField({ paused }: { paused: boolean }) {
   const skyRef = useRef<THREE.Group>(null);
   const groupRef = useRef<THREE.Group>(null);
   const pointer = useRef({ x: 0, y: 0 });
+  const baked = useRef(false);
   const pixelRatio = useThree((state) => state.viewport.dpr);
   const isSmallScreen = useThree((state) => Math.min(state.size.width, state.size.height) < 600);
 
-  // Fewer stars on phones: a smaller view shows fewer anyway, and it keeps the
-  // vertex work light on low-end GPUs.
-  const starCount = isSmallScreen ? 3500 : 6000;
+  // Phones get fewer stars and a smaller glow texture: a smaller view shows
+  // less of the sky anyway, and it keeps memory and vertex work light.
+  const fieldCount = isSmallScreen ? 3500 : 6000;
+  const bandCount = isSmallScreen ? 14000 : 30000;
+  const [glowWidth, glowHeight] = isSmallScreen ? [2048, 512] : [4096, 1024];
 
-  const starGeometry = useMemo(() => buildStars(starCount), [starCount]);
-  const glowTexture = useMemo(() => buildGlowTexture(512, 128), []);
+  const starGeometry = useMemo(() => buildStars(fieldCount, bandCount), [fieldCount, bandCount]);
+  const baker = useMemo(() => createGlowBaker(glowWidth, glowHeight), [glowWidth, glowHeight]);
   const glowGeometry = useMemo(
-    () => new THREE.SphereGeometry(SKY_RADIUS * 1.1, 64, 16, 0, Math.PI * 2, Math.PI / 2 - GLOW_LAT_SPAN, GLOW_LAT_SPAN * 2),
+    () => new THREE.SphereGeometry(SKY_RADIUS * 1.1, 96, 24, 0, Math.PI * 2, Math.PI / 2 - GLOW_LAT_SPAN, GLOW_LAT_SPAN * 2),
     [],
   );
 
   const starMaterial = useMemo(
     () =>
       new THREE.ShaderMaterial({
-        uniforms: { uTime: { value: 0 }, uPixelRatio: { value: 1 } },
+        uniforms: { uTime: { value: 0 }, uPixelRatio: { value: 1 }, uGlow: { value: null } },
         vertexShader: starVertexShader,
         fragmentShader: starFragmentShader,
         blending: THREE.AdditiveBlending,
@@ -367,7 +538,7 @@ function StarField({ paused }: { paused: boolean }) {
   const glowMaterial = useMemo(
     () =>
       new THREE.ShaderMaterial({
-        uniforms: { uMap: { value: glowTexture }, uStrength: { value: 0.095 } },
+        uniforms: { uMap: { value: null }, uStrength: { value: 0.11 } },
         vertexShader: glowVertexShader,
         fragmentShader: glowFragmentShader,
         side: THREE.BackSide,
@@ -376,27 +547,28 @@ function StarField({ paused }: { paused: boolean }) {
         depthTest: false,
         transparent: true,
       }),
-    [glowTexture],
+    [],
   );
 
   useEffect(() => {
     starMaterial.uniforms.uPixelRatio.value = pixelRatio;
   }, [pixelRatio, starMaterial]);
 
+  useEffect(() => {
+    starMaterial.uniforms.uGlow.value = baker.texture;
+    glowMaterial.uniforms.uMap.value = baker.texture;
+    baked.current = false;
+    return () => baker.dispose();
+  }, [baker, starMaterial, glowMaterial]);
+
   useEffect(() => () => starGeometry.dispose(), [starGeometry]);
   useEffect(
     () => () => {
-      glowGeometry.dispose();
-      glowTexture.dispose();
-      glowMaterial.dispose();
-    },
-    [glowGeometry, glowTexture, glowMaterial],
-  );
-  useEffect(
-    () => () => {
       starMaterial.dispose();
+      glowMaterial.dispose();
+      glowGeometry.dispose();
     },
-    [starMaterial],
+    [starMaterial, glowMaterial, glowGeometry],
   );
 
   // Track the cursor over the whole window (content sits above the canvas,
@@ -410,7 +582,13 @@ function StarField({ paused }: { paused: boolean }) {
     return () => window.removeEventListener('pointermove', onPointerMove);
   }, []);
 
-  useFrame((_, delta) => {
+  useFrame(({ gl }, delta) => {
+    // Bake the Milky Way once, before the first frame that shows it.
+    if (!baked.current) {
+      baker.bake(gl);
+      baked.current = true;
+    }
+
     if (paused) {
       return;
     }
