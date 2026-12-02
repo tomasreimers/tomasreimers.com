@@ -6,7 +6,7 @@ import Script from 'next/script'
 const font = Lora({ subsets: ['latin'] });
 
 export const viewport: Viewport = {
-  themeColor: '#020617',
+  themeColor: '#010206',
 }
 
 export const metadata: Metadata = {

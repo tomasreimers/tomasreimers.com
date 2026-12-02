@@ -6,6 +6,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from "three";
 import s from "./Background.module.scss";
 
+// A true dark-sky black with only a hint of blue. Keep in sync with the page
+// background in globals.scss and themeColor in layout.tsx.
+const DARK_SKY_COLOR = '#010206';
+
 function usePrefersReducedMotion() {
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
@@ -33,16 +37,16 @@ export default function CanvasBackground() {
       dpr={[1, 2]}
       frameloop={prefersReducedMotion ? 'demand' : 'always'}
     >
-      <color attach="background" args={['#020617']} />
+      <color attach="background" args={[DARK_SKY_COLOR]} />
       <StarField paused={prefersReducedMotion} />
       <EffectComposer>
         <Bloom
-          intensity={0.6}
-          luminanceThreshold={0.35}
-          luminanceSmoothing={0.3}
+          intensity={0.35}
+          luminanceThreshold={0.6}
+          luminanceSmoothing={0.2}
           mipmapBlur
         />
-        <Vignette darkness={0.35} />
+        <Vignette darkness={0.25} />
       </EffectComposer>
     </Canvas>
   </div>
@@ -210,8 +214,8 @@ function buildStars(fieldCount: number, bandCount: number) {
     // trace the clouds), ordinary stars only through dust dimming.
     glowWeight[i] = isBandStar ? 1 : 0;
 
-    // The eye sees star colours as pale tints, so blend toward white.
-    const tint = blackbody(sampleTemperature(rand)).lerp(white, isBandStar ? 0.5 : 0.35);
+    // Keep colour subtle the way a camera records it: a light blend toward white.
+    const tint = blackbody(sampleTemperature(rand)).lerp(white, isBandStar ? 0.4 : 0.2);
     colors.set([tint.r, tint.g, tint.b], i * 3);
 
     twinkle[i * 2] = rand() * Math.PI * 2;
@@ -444,18 +448,20 @@ const starVertexShader = /* glsl */ `
     float cloudBoost = mix(1.0, smoothstep(0.02, 0.5, cloud) * 1.6, glowWeight);
     float b = brightness * mix(0.15, 1.0, transmission) * cloudBoost;
 
-    // Atmospheric scintillation: two incommensurate sines per star, stronger
-    // on faint stars (bright ones mostly hold steady to the eye).
+    // A gentle shimmer, kept small: long-exposure photos show no twinkle,
+    // so this only stops the sky from looking frozen.
     float t = uTime * twinkle.y + twinkle.x;
     float flicker = 0.5 * sin(t) + 0.5 * sin(t * 2.37 + 1.3);
-    float amount = mix(0.3, 0.1, clamp(b / 4.0, 0.0, 1.0));
+    float amount = mix(0.15, 0.03, clamp(b / 3.0, 0.0, 1.0));
     vIntensity = b * (1.0 + amount * flicker);
     vColor = color;
 
-    // Sprite size in CSS px: room for the halo on brighter stars.
-    float sizePx = 3.0 + 4.5 * sqrt(b);
-    vSize = sizePx;
-    gl_PointSize = sizePx * uPixelRatio;
+    // Sprite size in CSS px. Most stars only need room for a pinpoint; the
+    // brightest few also get room for diffraction spikes.
+    float sizePx = 3.0 + 2.0 * sqrt(b) + 16.0 * sqrt(max(b - 2.5, 0.0));
+    sizePx = min(sizePx, 48.0);
+    vSize = sizePx * uPixelRatio;
+    gl_PointSize = vSize;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     // Skip invisible stars entirely.
     if (b < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -463,21 +469,44 @@ const starVertexShader = /* glsl */ `
 `;
 
 const starFragmentShader = /* glsl */ `
+  uniform float uPixelRatio;
   varying vec3 vColor;
   varying float vIntensity;
   varying float vSize;
 
   void main() {
-    // Distance from the sprite centre in CSS px.
-    float r = length(gl_PointCoord - 0.5) * vSize;
-    // Tight Gaussian core plus a faint exponential halo, like a real PSF.
-    float core = exp(-r * r / 0.9);
-    float halo = 0.07 * exp(-r / 1.6);
-    float edge = 1.0 - smoothstep(0.35 * vSize, 0.5 * vSize, r);
-    float a = (core + halo * vIntensity) * edge;
-    // Faint stars fade by dimming rather than shrinking below a pixel.
-    float level = pow(min(vIntensity, 1.0), 1.15) * 0.9 + max(vIntensity - 1.0, 0.0) * 0.1;
-    vec3 rgb = vColor * a * level;
+    // Offset from the sprite centre in device pixels.
+    vec2 d = (gl_PointCoord - 0.5) * vSize;
+    float r = length(d);
+    float I = vIntensity;
+
+    // Pinpoint core, like a star in a photo: about one device pixel wide for
+    // faint stars, growing into a small saturated disk for bright ones.
+    float sigma = max(0.55 * uPixelRatio, 0.6) * (1.0 + 0.45 * sqrt(max(I - 0.6, 0.0)));
+    float core = exp(-r * r / (2.0 * sigma * sigma));
+    float peak = pow(min(I, 1.0), 1.1);
+
+    // Bright stars burn out to white in the middle, with their colour in the
+    // fringe.
+    float burn = clamp(I - 0.7, 0.0, 1.0) * exp(-r * r / (2.0 * 0.6 * sigma * 0.6 * sigma));
+    vec3 col = mix(vColor, vec3(1.0), burn);
+    vec3 rgb = col * core * peak;
+
+    // Only the brightest few get a soft halo and thin four-point diffraction
+    // spikes, as from a telescope's secondary-mirror supports.
+    float bright = max(I - 2.5, 0.0);
+    if (bright > 0.0) {
+      float px = uPixelRatio;
+      float halo = 0.05 * bright * exp(-r / (2.5 * px));
+      float len = (5.0 + 7.0 * sqrt(bright)) * px;
+      float width = 0.45 * px;
+      float spikes = exp(-abs(d.y) / width) * exp(-abs(d.x) / len)
+                   + exp(-abs(d.x) / width) * exp(-abs(d.y) / len);
+      rgb += vColor * (halo + 0.25 * min(bright, 2.0) * spikes);
+    }
+
+    // Fade to zero before the sprite's square edge.
+    rgb *= 1.0 - smoothstep(0.38 * vSize, 0.5 * vSize, r);
     if (dot(rgb, vec3(1.0)) < 0.002) discard;
     gl_FragColor = vec4(rgb, 1.0);
   }
