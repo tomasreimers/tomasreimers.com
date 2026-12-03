@@ -16,7 +16,7 @@ export default function Home() {
       <main className={`${s.container} ${instrumentSerif.variable}`}>
         <h1>Tomas Reimers</h1>
         <h2>About</h2>
-        <p>I lead Origin at SpaceXAI (our GitHub competitor). Previously I co-founded <a href="https://graphite.com">Graphite</a> (acq&apos;d by Cursor), and before that I was a software developer at <span className={s.emphasize}>Facebook NY</span>.</p>
+        <p>I lead Origin at SpaceXAI (our GitHub competitor). Previously I co-founded <a href="https://graphite.com">Graphite</a> (acq&apos;d by Cursor), and before that I was a software developer at Facebook NY.</p>
         <h2>Backstory</h2>
         <p>
           I started programming to make video games: When I was 10 or so my parents told me I couldn&apos;t get the video games I wanted, and—in a move that probably tells you more about me than anything else—I decided I would learn to build my own.
