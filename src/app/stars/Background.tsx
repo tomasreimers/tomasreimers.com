@@ -1,13 +1,12 @@
 'use client';
 
-import { Canvas, createPortal, useFrame, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
 import { MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from "three";
 import s from "./Background.module.scss";
 import { Flight, useFlightControls } from './flight';
 import FlightHint from './FlightHint';
-import Ship, { MAX_SPEED, Motion } from './Ship';
 
 // A true dark-sky black with only a hint of blue. Keep in sync with the page
 // background in globals.scss and themeColor in layout.tsx.
@@ -25,7 +24,7 @@ function usePrefersReducedMotion() {
 
 export default function CanvasBackground() {
   const prefersReducedMotion = usePrefersReducedMotion();
-  // The fly-the-ship easter egg is all motion, so it sits out reduced motion.
+  // The fly-through-the-stars easter egg is all motion, so it sits out reduced motion.
   const { flight, mode } = useFlightControls(!prefersReducedMotion);
 
   return <div className={s.canvas} style={{
@@ -88,10 +87,15 @@ const FIELD_BOX = 900;
 // Slow flight through the field, in scene units per second.
 const DRIFT = new THREE.Vector3(0.25, 0.08, -1).normalize().multiplyScalar(6);
 const ROTATION_AXIS = new THREE.Vector3(1, 1, 1).normalize();
+// Smoothed flight state: 0..1 blend from the default drift into flying,
+// current speed (scene units per second) and turn rates (radians per second).
+type Motion = { blend: number; speed: number; yawRate: number; pitchRate: number };
+
 // Piloting: cruise speed with no keys held, full thrust, and how fast the
-// ship turns (radians per second).
+// view turns (radians per second).
 const CRUISE_SPEED = 40;
 const THRUST_SPEED = 150;
+const MAX_SPEED = 320;
 const TURN_RATE = 1.1;
 const PITCH_RATE = 0.8;
 const BASE_FOV = 60;
@@ -571,8 +575,7 @@ const glowFragmentShader = /* glsl */ `
 
 function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObject<Flight> }) {
   const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera;
-  const scene = useThree((state) => state.scene);
-  const motion = useRef<Motion>({ blend: 0, speed: 0, yawRate: 0, pitchRate: 0, thrust: 0 });
+  const motion = useRef<Motion>({ blend: 0, speed: 0, yawRate: 0, pitchRate: 0 });
   const scratch = useMemo(
     () => ({ forward: new THREE.Vector3(), skyQuat: new THREE.Quaternion(), home: new THREE.Quaternion() }),
     [],
@@ -611,8 +614,7 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
         fragmentShader: starFragmentShader,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        // Stars never write depth, but they test it so the ship hides them.
-        depthTest: true,
+        depthTest: false,
         transparent: true,
       }),
     [],
@@ -627,8 +629,7 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
         side: THREE.BackSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        // Stars never write depth, but they test it so the ship hides them.
-        depthTest: true,
+        depthTest: false,
         transparent: true,
       }),
     [],
@@ -666,15 +667,6 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
     return () => window.removeEventListener('pointermove', onPointerMove);
   }, []);
 
-  // The ship is portalled into the camera so it rides along with the view;
-  // the camera has to be in the scene graph for that to render.
-  useEffect(() => {
-    scene.add(camera);
-    return () => {
-      scene.remove(camera);
-    };
-  }, [scene, camera]);
-
   useFrame(({ gl }, delta) => {
     // Bake the Milky Way once, before the first frame that shows it.
     if (!baked.current) {
@@ -686,7 +678,7 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
       return;
     }
 
-    // Long frames (a background tab) shouldn't fling the ship across the sky.
+    // Long frames (a background tab) shouldn't fling the view across the sky.
     delta = Math.min(delta, 0.1);
     starMaterial.uniforms.uTime.value += delta;
     // Fly slowly through the 3D star field.
@@ -707,7 +699,6 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
           ? 0
           : CRUISE_SPEED;
     m.speed += (targetSpeed - m.speed) * Math.min(delta * (targetSpeed > m.speed ? 1.2 : 0.8), 1);
-    m.thrust += ((f.active ? Math.max(f.thrust, 0.15) * (f.boost ? 1.4 : 1) : 0) - m.thrust) * turnEase;
 
     if (f.active) {
       camera.rotateY(m.yawRate * delta);
@@ -752,8 +743,6 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
   });
 
   return (
-    <>
-    {createPortal(<Ship motion={motion} />, camera)}
     <group ref={groupRef}>
       <group ref={skyRef}>
         <mesh
@@ -766,6 +755,5 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
         <points geometry={starGeometry} material={starMaterial} frustumCulled={false} renderOrder={1} />
       </group>
     </group>
-    </>
   );
 }

@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 //
 // Touch: press and hold anywhere that isn't a link. A finger that moves
 // before the hold completes is a scroll, so that's left alone. While holding,
-// the ship thrusts and steers toward the finger: left/right of centre turns,
+// you fly forward and steer toward the finger: left/right of centre turns,
 // above/below centre pitches.
 //
 // After a few idle seconds the flight ends and the view eases back to the
@@ -68,7 +68,7 @@ export function useFlightControls(enabled: boolean) {
 
     const f = flight.current;
     const held = { up: false, down: false, left: false, right: false };
-    // The finger steering the ship, and one still deciding between a hold
+    // The finger doing the steering, and one still deciding between a hold
     // and a scroll.
     let touch: { id: number; x: number; y: number } | null = null;
     let pending: { id: number; x: number; y: number } | null = null;
