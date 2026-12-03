@@ -6,7 +6,7 @@
 
 html,
 body {
-  color: #98a5bf;
+  color: #b0bad0;
   // Font family is set by next/font (Lora) in layout.tsx
   line-height: 1.65;
 
@@ -30,8 +30,8 @@ body {
   align-items: center;
   justify-content: center;
 
-  // Needs to match ./nightsky/config.tsx#darkSkyColor
-  background: #020617;
+  // Needs to match DARK_SKY_COLOR in ./stars/Background.tsx
+  background: #010206;
 }
 
 a {
