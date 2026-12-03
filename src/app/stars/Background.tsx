@@ -55,7 +55,8 @@ export default function CanvasBackground() {
 // ---------------------------------------------------------------------------
 // Starfield
 //
-// Stars sit on a sky sphere around the camera. Each one gets a magnitude drawn
+// Ordinary stars fill a 3D volume around the camera, so they parallax as the
+// view drifts and follows the cursor. Each one gets a magnitude drawn
 // from a realistic number-count law (many faint stars, few bright ones), a
 // colour from a black-body temperature, and a soft PSF-like falloff instead of
 // a hard square.
@@ -73,6 +74,13 @@ export default function CanvasBackground() {
 // ---------------------------------------------------------------------------
 
 const SKY_RADIUS = 1000;
+// Ordinary stars live in a cube of this size around the camera, at real
+// distances, so they parallax against each other and against the far-away
+// Milky Way as the view drifts and follows the cursor. The cube wraps, so the
+// drift never runs out of stars.
+const FIELD_BOX = 900;
+// Slow flight through the field, in scene units per second.
+const DRIFT = new THREE.Vector3(0.25, 0.08, -1).normalize().multiplyScalar(6);
 const ROTATION_AXIS = new THREE.Vector3(1, 1, 1).normalize();
 // The glow texture spans galactic latitude -GLOW_LAT_SPAN..GLOW_LAT_SPAN.
 const GLOW_LAT_SPAN = Math.PI / 4;
@@ -157,13 +165,6 @@ function diskSigma(lon: number) {
   return 0.07 + 0.08 * Math.exp(-(fromCore * fromCore) / (2 * 0.5 * 0.5));
 }
 
-function randomSphereDirection(rand: () => number, out: THREE.Vector3) {
-  const z = rand() * 2 - 1;
-  const phi = rand() * Math.PI * 2;
-  const r = Math.sqrt(1 - z * z);
-  return out.set(r * Math.cos(phi), z, r * Math.sin(phi));
-}
-
 function randomBandDirection(rand: () => number, out: THREE.Vector3) {
   // Favour longitudes near the core, where the band is densest.
   let lon = 0;
@@ -184,16 +185,27 @@ function buildStars(fieldCount: number, bandCount: number) {
   const twinkle = new Float32Array(count * 2);
   const uvs = new Float32Array(count * 2);
   const glowWeight = new Float32Array(count);
+  const depth = new Float32Array(count);
   const dir = new THREE.Vector3();
   const white = new THREE.Color(1, 1, 1);
 
   for (let i = 0; i < count; i++) {
     const isBandStar = i >= fieldCount;
-    // A fifth of the ordinary stars also hug the plane, as real ones do.
-    if (isBandStar || rand() < 0.2) randomBandDirection(rand, dir);
-    else randomSphereDirection(rand, dir);
-    positions.set([dir.x * SKY_RADIUS, dir.y * SKY_RADIUS, dir.z * SKY_RADIUS], i * 3);
-    uvs.set(glowUv(dir), i * 2);
+    if (isBandStar) {
+      // Band stars are a distant backdrop on the sky sphere.
+      randomBandDirection(rand, dir);
+      positions.set([dir.x * SKY_RADIUS, dir.y * SKY_RADIUS, dir.z * SKY_RADIUS], i * 3);
+      uvs.set(glowUv(dir), i * 2);
+    } else {
+      // Ordinary stars fill a 3D volume; they sit in front of the Milky Way's
+      // dust, so they skip the glow lookup (uv outside the texture).
+      positions.set(
+        [(rand() - 0.5) * FIELD_BOX, (rand() - 0.5) * FIELD_BOX, (rand() - 0.5) * FIELD_BOX],
+        i * 3,
+      );
+      uvs.set([0, -1], i * 2);
+      depth[i] = 1;
+    }
 
     let m: number;
     if (isBandStar) {
@@ -229,6 +241,7 @@ function buildStars(fieldCount: number, bandCount: number) {
   geometry.setAttribute('twinkle', new THREE.BufferAttribute(twinkle, 2));
   geometry.setAttribute('glowUv', new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute('glowWeight', new THREE.BufferAttribute(glowWeight, 1));
+  geometry.setAttribute('depth', new THREE.BufferAttribute(depth, 1));
   return geometry;
 }
 
@@ -431,7 +444,10 @@ const starVertexShader = /* glsl */ `
   attribute vec2 twinkle;
   attribute vec2 glowUv;
   attribute float glowWeight;
+  attribute float depth;
   uniform sampler2D uGlow;
+  uniform vec3 uOffset;
+  uniform float uBox;
   uniform float uTime;
   uniform float uPixelRatio;
   varying vec3 vColor;
@@ -448,6 +464,17 @@ const starVertexShader = /* glsl */ `
     float cloudBoost = mix(1.0, smoothstep(0.02, 0.5, cloud) * 1.6, glowWeight);
     float b = brightness * mix(0.15, 1.0, transmission) * cloudBoost;
 
+    // 3D field stars: wrap the position into a cube around the origin as the
+    // view drifts, fade them in and out at the cube's edge so nothing pops,
+    // and let nearer stars read a little brighter.
+    vec3 pos = position;
+    if (depth > 0.5) {
+      pos = mod(position - uOffset + 0.5 * uBox, uBox) - 0.5 * uBox;
+      float dist = length(pos);
+      float fade = (1.0 - smoothstep(0.36 * uBox, 0.5 * uBox, dist)) * smoothstep(6.0, 30.0, dist);
+      b *= fade * clamp(260.0 / dist, 0.6, 2.2);
+    }
+
     // A gentle shimmer, kept small: long-exposure photos show no twinkle,
     // so this only stops the sky from looking frozen.
     float t = uTime * twinkle.y + twinkle.x;
@@ -462,7 +489,7 @@ const starVertexShader = /* glsl */ `
     sizePx = min(sizePx, 48.0);
     vSize = sizePx * uPixelRatio;
     gl_PointSize = vSize;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
     // Skip invisible stars entirely.
     if (b < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }
@@ -539,7 +566,7 @@ function StarField({ paused }: { paused: boolean }) {
 
   // Phones get fewer stars and a smaller glow texture: a smaller view shows
   // less of the sky anyway, and it keeps memory and vertex work light.
-  const fieldCount = isSmallScreen ? 3500 : 6000;
+  const fieldCount = isSmallScreen ? 7000 : 12000;
   const bandCount = isSmallScreen ? 14000 : 30000;
   const [glowWidth, glowHeight] = isSmallScreen ? [2048, 512] : [4096, 1024];
 
@@ -553,7 +580,13 @@ function StarField({ paused }: { paused: boolean }) {
   const starMaterial = useMemo(
     () =>
       new THREE.ShaderMaterial({
-        uniforms: { uTime: { value: 0 }, uPixelRatio: { value: 1 }, uGlow: { value: null } },
+        uniforms: {
+          uTime: { value: 0 },
+          uPixelRatio: { value: 1 },
+          uGlow: { value: null },
+          uOffset: { value: new THREE.Vector3() },
+          uBox: { value: FIELD_BOX },
+        },
         vertexShader: starVertexShader,
         fragmentShader: starFragmentShader,
         blending: THREE.AdditiveBlending,
@@ -623,6 +656,8 @@ function StarField({ paused }: { paused: boolean }) {
     }
 
     starMaterial.uniforms.uTime.value += delta;
+    // Fly slowly through the 3D star field.
+    starMaterial.uniforms.uOffset.value.addScaledVector(DRIFT, delta);
 
     if (skyRef.current) {
       // Slow sidereal-style drift around a tilted axis.
@@ -630,12 +665,14 @@ function StarField({ paused }: { paused: boolean }) {
     }
 
     if (groupRef.current) {
-      // Ease the whole field toward a slight tilt opposite the cursor
-      const targetX = pointer.current.y * 0.03;
-      const targetY = pointer.current.x * 0.03;
+      // Follow the cursor by shifting the viewpoint, not just tilting it: near
+      // stars slide past far ones, which is what makes the field read as 3D.
       const ease = Math.min(delta * 2, 1);
-      groupRef.current.rotation.x += (targetX - groupRef.current.rotation.x) * ease;
-      groupRef.current.rotation.y += (targetY - groupRef.current.rotation.y) * ease;
+      const group = groupRef.current;
+      group.position.x += (-pointer.current.x * 22 - group.position.x) * ease;
+      group.position.y += (pointer.current.y * 14 - group.position.y) * ease;
+      group.rotation.x += (pointer.current.y * 0.015 - group.rotation.x) * ease;
+      group.rotation.y += (pointer.current.x * 0.015 - group.rotation.y) * ease;
     }
   });
 
