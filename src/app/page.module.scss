@@ -137,3 +137,91 @@
     }
   }
 }
+
+// Row of round icon buttons for the Links section.
+.iconLinks {
+  display: flex;
+  gap: 12px;
+  margin: 4px 0 32px;
+  padding: 0;
+  list-style: none;
+}
+
+.container a.iconButton {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: #e6ebf5;
+  background: rgba(10, 14, 26, 0.6);
+  border: 1px solid rgba(138, 152, 181, 0.35);
+  box-shadow: 0 0 12px rgba(1, 2, 6, 0.8);
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+
+  svg {
+    width: 18px;
+    height: 18px;
+    filter: drop-shadow(0 1px 2px rgba(1, 2, 6, 0.85));
+  }
+
+  // No text underline on icon buttons.
+  &::before {
+    content: none;
+  }
+
+  // Small label that appears under the button on hover or keyboard focus.
+  &::after {
+    content: attr(data-label);
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translate(-50%, -4px);
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+    color: white;
+    background: rgba(10, 14, 26, 0.92);
+    border: 1px solid rgba(138, 152, 181, 0.35);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 0.15s ease,
+      transform 0.15s ease;
+  }
+
+  &:hover,
+  &:focus-visible {
+    color: #0a0e1a;
+    background: white;
+    border-color: white;
+    transform: translateY(-2px);
+
+    &::after {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 3px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    &::after {
+      transition: none;
+    }
+
+    &:hover,
+    &:focus-visible {
+      transform: none;
+    }
+  }
+}
