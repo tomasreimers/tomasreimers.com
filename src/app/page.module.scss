@@ -12,6 +12,35 @@
 
 .container {
   position: relative;
+  // Own stacking context, so the scrim below sits behind the text but in
+  // front of the starfield canvas.
+  isolation: isolate;
+
+  // A soft pool of darkness behind the text column. It dims the stars and
+  // Milky Way just where you read, and fades out well before the edges so
+  // the rest of the sky stays untouched.
+  &::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0 -200px;
+    pointer-events: none;
+    background: radial-gradient(
+      ellipse closest-side at 50% 50%,
+      rgba(1, 2, 6, 0.78) 0%,
+      rgba(1, 2, 6, 0.62) 55%,
+      rgba(1, 2, 6, 0) 100%
+    );
+
+    @media (max-width: 600px) {
+      inset: 0 -32px;
+    }
+  }
+
+  // Keeps glyph edges crisp where a star or bright cloud sits right behind.
+  text-shadow:
+    0 0 10px rgba(1, 2, 6, 0.9),
+    0 1px 2px rgba(1, 2, 6, 0.85);
   padding: 128px 32px;
 
   max-width: 480px;
@@ -62,7 +91,7 @@
   h2 {
     font-size: 15px;
     font-weight: 400;
-    color: #7585a3;
+    color: #8a98b5;
     text-transform: uppercase;
     letter-spacing: 0.18em;
     margin-top: 8px;
