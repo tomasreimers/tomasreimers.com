@@ -6,7 +6,6 @@ import { MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from "three";
 import s from "./Background.module.scss";
 import { Flight, useFlightControls } from './flight';
-import FlightHint from './FlightHint';
 
 // A true dark-sky black with only a hint of blue. Keep in sync with the page
 // background in globals.scss and themeColor in layout.tsx.
@@ -25,7 +24,7 @@ function usePrefersReducedMotion() {
 export default function CanvasBackground() {
   const prefersReducedMotion = usePrefersReducedMotion();
   // The fly-through-the-stars easter egg is all motion, so it sits out reduced motion.
-  const { flight, mode } = useFlightControls(!prefersReducedMotion);
+  const { flight } = useFlightControls(!prefersReducedMotion);
 
   return <div className={s.canvas} style={{
     position: "absolute", 
@@ -53,7 +52,6 @@ export default function CanvasBackground() {
         <Vignette darkness={0.25} />
       </EffectComposer>
     </Canvas>
-    {!prefersReducedMotion && <FlightHint mode={mode} />}
   </div>
 }
 
@@ -95,7 +93,6 @@ type Motion = { blend: number; speed: number; yawRate: number; pitchRate: number
 // view turns (radians per second).
 const CRUISE_SPEED = 40;
 const THRUST_SPEED = 150;
-const MAX_SPEED = 320;
 const TURN_RATE = 1.1;
 const PITCH_RATE = 0.8;
 const BASE_FOV = 60;
@@ -694,7 +691,7 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
     const targetSpeed = !f.active
       ? 0
       : f.thrust > 0
-        ? THRUST_SPEED + (f.boost ? MAX_SPEED - THRUST_SPEED : 0)
+        ? THRUST_SPEED
         : f.thrust < 0
           ? 0
           : CRUISE_SPEED;
@@ -708,7 +705,7 @@ function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObje
       camera.quaternion.slerp(scratch.home, Math.min(delta * 0.9, 1));
     }
     // A wider lens at speed sells the rush.
-    const fov = BASE_FOV + 14 * Math.min(m.speed / MAX_SPEED, 1);
+    const fov = BASE_FOV + 8 * Math.min(m.speed / THRUST_SPEED, 1);
     if (Math.abs(camera.fov - fov) > 0.01) {
       camera.fov = fov;
       camera.updateProjectionMatrix();

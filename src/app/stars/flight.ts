@@ -1,14 +1,15 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 
 // ---------------------------------------------------------------------------
 // Flight controls for the starfield easter egg.
 //
-// Keyboard: W/A/S/D or the arrow keys. W/Up thrusts, S/Down brakes, A/D or
-// Left/Right turn, Shift boosts, Esc lands. Nothing is intercepted until a
-// flight key starts a flight, and Up/Down only start one when the page has
-// nothing to scroll, so ordinary keyboard scrolling keeps working.
+// Keyboard: W thrusts, S brakes, A/D or Left/Right turn, Up/Down climb and
+// dive, Esc lands. With nothing held you cruise forward slowly. Nothing is
+// intercepted until a flight key starts a flight, and Up/Down only start one
+// when the page has nothing to scroll, so ordinary keyboard scrolling keeps
+// working.
 //
 // Touch: press and hold anywhere that isn't a link. A finger that moves
 // before the hold completes is a scroll, so that's left alone. While holding,
@@ -19,14 +20,11 @@ import { useEffect, useRef, useState } from 'react';
 // normal drift.
 // ---------------------------------------------------------------------------
 
-export type FlightMode = 'off' | 'flying';
-
 export type Flight = {
   active: boolean;
   thrust: number; // -1 (brake) .. 1
   yaw: number; //    -1 (right) .. 1 (left)
   pitch: number; //  -1 (down) .. 1 (up)
-  boost: boolean;
 };
 
 const IDLE_LANDING_MS = 4000;
@@ -34,10 +32,12 @@ const HOLD_TO_FLY_MS = 350;
 const HOLD_SLOP_PX = 10;
 const TOUCH_DEADZONE = 0.08;
 
-const KEYS: Record<string, 'up' | 'down' | 'left' | 'right'> = {
-  KeyW: 'up',
+type Control = 'forward' | 'back' | 'up' | 'down' | 'left' | 'right';
+
+const KEYS: Record<string, Control> = {
+  KeyW: 'forward',
+  KeyS: 'back',
   ArrowUp: 'up',
-  KeyS: 'down',
   ArrowDown: 'down',
   KeyA: 'left',
   ArrowLeft: 'left',
@@ -60,14 +60,14 @@ function deadzone(v: number) {
 }
 
 export function useFlightControls(enabled: boolean) {
-  const flight = useRef<Flight>({ active: false, thrust: 0, yaw: 0, pitch: 0, boost: false });
-  const [mode, setMode] = useState<FlightMode>('off');
+  const flight = useRef<Flight>({ active: false, thrust: 0, yaw: 0, pitch: 0 });
 
   useEffect(() => {
     if (!enabled) return;
 
     const f = flight.current;
-    const held = { up: false, down: false, left: false, right: false };
+    const released = () => ({ forward: false, back: false, up: false, down: false, left: false, right: false });
+    const held: Record<Control, boolean> = released();
     // The finger doing the steering, and one still deciding between a hold
     // and a scroll.
     let touch: { id: number; x: number; y: number } | null = null;
@@ -76,9 +76,9 @@ export function useFlightControls(enabled: boolean) {
     let lastInput = 0;
 
     const syncKeys = () => {
-      f.thrust = (held.up ? 1 : 0) - (held.down ? 1 : 0);
+      f.thrust = (held.forward ? 1 : 0) - (held.back ? 1 : 0);
       f.yaw = (held.left ? 1 : 0) - (held.right ? 1 : 0);
-      f.pitch = 0;
+      f.pitch = (held.up ? 1 : 0) - (held.down ? 1 : 0);
     };
 
     const syncTouch = (x: number, y: number) => {
@@ -92,26 +92,20 @@ export function useFlightControls(enabled: boolean) {
       f.active = true;
       document.documentElement.dataset.flying = '';
       window.getSelection()?.removeAllRanges();
-      setMode('flying');
     };
 
     const land = () => {
       if (!f.active) return;
-      Object.assign(f, { active: false, thrust: 0, yaw: 0, pitch: 0, boost: false });
-      Object.assign(held, { up: false, down: false, left: false, right: false });
+      Object.assign(f, { active: false, thrust: 0, yaw: 0, pitch: 0 });
+      Object.assign(held, released());
       touch = null;
       delete document.documentElement.dataset.flying;
-      setMode('off');
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
       if (event.code === 'Escape') {
         land();
-        return;
-      }
-      if (event.key === 'Shift') {
-        f.boost = true;
         return;
       }
       const dir = KEYS[event.code];
@@ -129,7 +123,6 @@ export function useFlightControls(enabled: boolean) {
     };
 
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === 'Shift') f.boost = false;
       const dir = KEYS[event.code];
       if (!dir) return;
       held[dir] = false;
@@ -138,8 +131,7 @@ export function useFlightControls(enabled: boolean) {
     };
 
     const onBlur = () => {
-      Object.assign(held, { up: false, down: false, left: false, right: false });
-      f.boost = false;
+      Object.assign(held, released());
       touch = null;
       syncKeys();
     };
@@ -215,7 +207,7 @@ export function useFlightControls(enabled: boolean) {
     };
 
     const idleCheck = setInterval(() => {
-      const anyKey = held.up || held.down || held.left || held.right;
+      const anyKey = Object.values(held).some(Boolean);
       if (f.active && !anyKey && !touch && performance.now() - lastInput > IDLE_LANDING_MS) land();
     }, 250);
 
@@ -242,5 +234,5 @@ export function useFlightControls(enabled: boolean) {
     };
   }, [enabled]);
 
-  return { flight, mode };
+  return { flight };
 }
