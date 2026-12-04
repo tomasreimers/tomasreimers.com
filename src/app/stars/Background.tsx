@@ -2,9 +2,10 @@
 
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { MutableRefObject, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from "three";
 import s from "./Background.module.scss";
+import { Flight, useFlightControls } from './flight';
 
 // A true dark-sky black with only a hint of blue. Keep in sync with the page
 // background in globals.scss and themeColor in layout.tsx.
@@ -22,6 +23,8 @@ function usePrefersReducedMotion() {
 
 export default function CanvasBackground() {
   const prefersReducedMotion = usePrefersReducedMotion();
+  // The fly-through-the-stars easter egg is all motion, so it sits out reduced motion.
+  const { flight } = useFlightControls(!prefersReducedMotion);
 
   return <div className={s.canvas} style={{
     position: "absolute", 
@@ -38,7 +41,7 @@ export default function CanvasBackground() {
       frameloop={prefersReducedMotion ? 'demand' : 'always'}
     >
       <color attach="background" args={[DARK_SKY_COLOR]} />
-      <StarField paused={prefersReducedMotion} />
+      <StarField paused={prefersReducedMotion} flight={flight} />
       <EffectComposer>
         <Bloom
           intensity={0.35}
@@ -82,6 +85,17 @@ const FIELD_BOX = 900;
 // Slow flight through the field, in scene units per second.
 const DRIFT = new THREE.Vector3(0.25, 0.08, -1).normalize().multiplyScalar(6);
 const ROTATION_AXIS = new THREE.Vector3(1, 1, 1).normalize();
+// Smoothed flight state: 0..1 blend from the default drift into flying,
+// current speed (scene units per second) and turn rates (radians per second).
+type Motion = { blend: number; speed: number; yawRate: number; pitchRate: number };
+
+// Piloting: cruise speed with no keys held, full thrust, and how fast the
+// view turns (radians per second).
+const CRUISE_SPEED = 40;
+const THRUST_SPEED = 150;
+const TURN_RATE = 1.1;
+const PITCH_RATE = 0.8;
+const BASE_FOV = 60;
 // The glow texture spans galactic latitude -GLOW_LAT_SPAN..GLOW_LAT_SPAN.
 const GLOW_LAT_SPAN = Math.PI / 4;
 
@@ -556,7 +570,13 @@ const glowFragmentShader = /* glsl */ `
   }
 `;
 
-function StarField({ paused }: { paused: boolean }) {
+function StarField({ paused, flight }: { paused: boolean; flight: MutableRefObject<Flight> }) {
+  const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera;
+  const motion = useRef<Motion>({ blend: 0, speed: 0, yawRate: 0, pitchRate: 0 });
+  const scratch = useMemo(
+    () => ({ forward: new THREE.Vector3(), skyQuat: new THREE.Quaternion(), home: new THREE.Quaternion() }),
+    [],
+  );
   const skyRef = useRef<THREE.Group>(null);
   const groupRef = useRef<THREE.Group>(null);
   const pointer = useRef({ x: 0, y: 0 });
@@ -655,9 +675,48 @@ function StarField({ paused }: { paused: boolean }) {
       return;
     }
 
+    // Long frames (a background tab) shouldn't fling the view across the sky.
+    delta = Math.min(delta, 0.1);
     starMaterial.uniforms.uTime.value += delta;
     // Fly slowly through the 3D star field.
     starMaterial.uniforms.uOffset.value.addScaledVector(DRIFT, delta);
+
+    // Piloting. Everything eases, so taking off, turning and landing all glide.
+    const f = flight.current;
+    const m = motion.current;
+    m.blend += ((f.active ? 1 : 0) - m.blend) * Math.min(delta * 1.6, 1);
+    const turnEase = Math.min(delta * 4, 1);
+    m.yawRate += ((f.active ? f.yaw * TURN_RATE : 0) - m.yawRate) * turnEase;
+    m.pitchRate += ((f.active ? f.pitch * PITCH_RATE : 0) - m.pitchRate) * turnEase;
+    const targetSpeed = !f.active
+      ? 0
+      : f.thrust > 0
+        ? THRUST_SPEED
+        : f.thrust < 0
+          ? 0
+          : CRUISE_SPEED;
+    m.speed += (targetSpeed - m.speed) * Math.min(delta * (targetSpeed > m.speed ? 1.2 : 0.8), 1);
+
+    if (f.active) {
+      camera.rotateY(m.yawRate * delta);
+      camera.rotateX(m.pitchRate * delta);
+    } else {
+      // Back to the composed view once the pilot lets go.
+      camera.quaternion.slerp(scratch.home, Math.min(delta * 0.9, 1));
+    }
+    // A wider lens at speed sells the rush.
+    const fov = BASE_FOV + 8 * Math.min(m.speed / THRUST_SPEED, 1);
+    if (Math.abs(camera.fov - fov) > 0.01) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+    if (m.speed > 0.01 && skyRef.current) {
+      // The star field lives in the sky group's frame, so move along the
+      // camera's heading expressed in that frame.
+      skyRef.current.getWorldQuaternion(scratch.skyQuat).invert();
+      scratch.forward.set(0, 0, -1).applyQuaternion(camera.quaternion).applyQuaternion(scratch.skyQuat);
+      starMaterial.uniforms.uOffset.value.addScaledVector(scratch.forward, m.speed * delta);
+    }
 
     if (skyRef.current) {
       // Slow sidereal-style drift around a tilted axis.
@@ -667,12 +726,16 @@ function StarField({ paused }: { paused: boolean }) {
     if (groupRef.current) {
       // Follow the cursor by shifting the viewpoint, not just tilting it: near
       // stars slide past far ones, which is what makes the field read as 3D.
+      // The cursor lets go of the view while you're flying.
       const ease = Math.min(delta * 2, 1);
       const group = groupRef.current;
-      group.position.x += (-pointer.current.x * 22 - group.position.x) * ease;
-      group.position.y += (pointer.current.y * 14 - group.position.y) * ease;
-      group.rotation.x += (pointer.current.y * 0.015 - group.rotation.x) * ease;
-      group.rotation.y += (pointer.current.x * 0.015 - group.rotation.y) * ease;
+      const follow = 1 - m.blend;
+      const px = pointer.current.x * follow;
+      const py = pointer.current.y * follow;
+      group.position.x += (-px * 22 - group.position.x) * ease;
+      group.position.y += (py * 14 - group.position.y) * ease;
+      group.rotation.x += (py * 0.015 - group.rotation.x) * ease;
+      group.rotation.y += (px * 0.015 - group.rotation.y) * ease;
     }
   });
 
