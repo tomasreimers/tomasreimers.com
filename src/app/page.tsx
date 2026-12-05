@@ -47,23 +47,24 @@ export default function Home() {
     <>
       <CanvasBackground />
       <main className={`${s.container} ${instrumentSerif.variable}`}>
-        <h1>Tomas Reimers</h1>
+        <header className={s.header}>
+          <h1>Tomas Reimers</h1>
+          <ul className={s.iconLinks} aria-label="Links">
+            {LINKS.map(({ label, href, icon }) => (
+              <li key={href}>
+                <a className={s.iconButton} href={href} aria-label={label} data-label={label}>
+                  {icon}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </header>
         <h2>About</h2>
         <p>I lead Origin at SpaceXAI (our GitHub competitor). Previously I co-founded <a href="https://graphite.com">Graphite</a> (acq&apos;d by Cursor), and before that I was a software developer at Facebook NY.</p>
         <h2>Backstory</h2>
         <p>
           I started programming to make video games: When I was 10 or so my parents told me I couldn&apos;t get the video games I wanted, and—in a move that probably tells you more about me than anything else—I decided I would learn to build my own.
         </p>
-        <h2>Links</h2>
-        <ul className={s.iconLinks}>
-          {LINKS.map(({ label, href, icon }) => (
-            <li key={href}>
-              <a className={s.iconButton} href={href} aria-label={label} data-label={label}>
-                {icon}
-              </a>
-            </li>
-          ))}
-        </ul>
         <Signature />
       </main>
     </>
