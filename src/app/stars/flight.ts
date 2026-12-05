@@ -30,6 +30,7 @@ const IDLE_LANDING_MS = 4000;
 const HOLD_TO_FLY_MS = 350;
 const HOLD_SLOP_PX = 10;
 const TOUCH_DEADZONE = 0.08;
+const TOUCH_REACH = 1.6;
 
 type Control = 'up' | 'down' | 'left' | 'right';
 
@@ -76,10 +77,14 @@ export function useFlightControls(enabled: boolean) {
       f.pitch = (held.up ? 1 : 0) - (held.down ? 1 : 0);
     };
 
+    // Finger left/right of centre turns, above/below climbs and dives. Full
+    // turn rate is reached well before the screen edge, so a thumb can reach it.
     const syncTouch = (x: number, y: number) => {
+      const steer = (offset: number, half: number) =>
+        Math.max(-1, Math.min(1, deadzone(offset / half) * TOUCH_REACH));
       f.thrust = 1;
-      f.yaw = -deadzone((x - window.innerWidth / 2) / (window.innerWidth / 2));
-      f.pitch = -deadzone((y - window.innerHeight / 2) / (window.innerHeight / 2));
+      f.yaw = -steer(x - window.innerWidth / 2, window.innerWidth / 2);
+      f.pitch = -steer(y - window.innerHeight / 2, window.innerHeight / 2);
     };
 
     const takeOff = () => {
