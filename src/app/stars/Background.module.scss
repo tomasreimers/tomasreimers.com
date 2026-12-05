@@ -1,4 +1,14 @@
 .canvas {
+  // Pinned to the viewport rather than the page, so scrolling and
+  // rubber-band overscroll never drag the sky away and expose its edge.
+  position: fixed;
+  inset: 0;
+  // At least the largest viewport (mobile browser toolbars hidden), so the
+  // sky still reaches the bottom edge while the toolbars slide away.
+  min-height: 100lvh;
+  // Just to remove the textNodes from the element
+  display: flex;
+
   opacity: 0;
   animation: fadeIn 2s ease-in-out forwards;
 
