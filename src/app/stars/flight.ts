@@ -5,8 +5,8 @@ import { useEffect, useRef } from 'react';
 // ---------------------------------------------------------------------------
 // Flight controls for the starfield easter egg.
 //
-// Keyboard: W thrusts, S brakes, A/D or Left/Right turn, Up/Down climb and
-// dive, Esc lands. With nothing held you cruise forward slowly. Any of these
+// Keyboard: WASD and the arrow keys do the same thing: W/Up climb, S/Down
+// dive, A/D or Left/Right turn, Esc lands. You always cruise forward. Any of these
 // keys takes off, including Up/Down (so they no longer scroll the page; Page
 // Up/Down, Space and the scroll wheel still do). Nothing else is intercepted.
 //
@@ -21,7 +21,7 @@ import { useEffect, useRef } from 'react';
 
 export type Flight = {
   active: boolean;
-  thrust: number; // -1 (brake) .. 1
+  thrust: number; // 0..1, from holding a finger down
   yaw: number; //    -1 (right) .. 1 (left)
   pitch: number; //  -1 (down) .. 1 (up)
 };
@@ -31,11 +31,11 @@ const HOLD_TO_FLY_MS = 350;
 const HOLD_SLOP_PX = 10;
 const TOUCH_DEADZONE = 0.08;
 
-type Control = 'forward' | 'back' | 'up' | 'down' | 'left' | 'right';
+type Control = 'up' | 'down' | 'left' | 'right';
 
 const KEYS: Record<string, Control> = {
-  KeyW: 'forward',
-  KeyS: 'back',
+  KeyW: 'up',
+  KeyS: 'down',
   ArrowUp: 'up',
   ArrowDown: 'down',
   KeyA: 'left',
@@ -61,7 +61,7 @@ export function useFlightControls(enabled: boolean) {
     if (!enabled) return;
 
     const f = flight.current;
-    const released = () => ({ forward: false, back: false, up: false, down: false, left: false, right: false });
+    const released = () => ({ up: false, down: false, left: false, right: false });
     const held: Record<Control, boolean> = released();
     // The finger doing the steering, and one still deciding between a hold
     // and a scroll.
@@ -71,7 +71,7 @@ export function useFlightControls(enabled: boolean) {
     let lastInput = 0;
 
     const syncKeys = () => {
-      f.thrust = (held.forward ? 1 : 0) - (held.back ? 1 : 0);
+      f.thrust = 0;
       f.yaw = (held.left ? 1 : 0) - (held.right ? 1 : 0);
       f.pitch = (held.up ? 1 : 0) - (held.down ? 1 : 0);
     };

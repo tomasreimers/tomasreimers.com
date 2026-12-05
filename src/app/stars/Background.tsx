@@ -81,9 +81,9 @@ const ROTATION_AXIS = new THREE.Vector3(1, 1, 1).normalize();
 // current speed (scene units per second) and turn rates (radians per second).
 type Motion = { blend: number; speed: number; yawRate: number; pitchRate: number };
 
-// Piloting: cruise speed with no keys held, full thrust, and how fast the
+// Piloting: cruise speed, speed while a finger is held down, and how fast the
 // view turns (radians per second).
-const CRUISE_SPEED = 40;
+const CRUISE_SPEED = 70;
 const THRUST_SPEED = 150;
 const TURN_RATE = 1.1;
 const PITCH_RATE = 0.8;
