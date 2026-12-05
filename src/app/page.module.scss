@@ -25,6 +25,9 @@
     z-index: -1;
     inset: 0 -200px;
     pointer-events: none;
+    // Faded out while you fly (see ../stars/asciiSweep.ts).
+    opacity: var(--scrim-opacity, 1);
+    transition: opacity 2s ease;
     background: radial-gradient(
       ellipse closest-side at 50% 50%,
       rgba(1, 2, 6, 0.78) 0%,

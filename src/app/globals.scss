@@ -52,19 +52,14 @@ a {
 }
 
 // While you're flying the starfield easter egg (see ./stars/flight.ts), the
-// text steps back so the sky can take over, and long presses stop selecting
-// text or opening callouts.
-main {
-  transition: opacity 0.8s ease;
-}
-
+// text is swept away (./stars/asciiSweep.ts) so the sky can take over, and
+// long presses stop selecting text or opening callouts.
 html[data-flying] {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 
   main {
-    opacity: 0;
     pointer-events: none;
   }
 }

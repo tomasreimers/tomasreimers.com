@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { asciiSweep } from './asciiSweep';
 
 // ---------------------------------------------------------------------------
 // Flight controls for the starfield easter egg.
@@ -92,6 +93,9 @@ export function useFlightControls(enabled: boolean) {
       f.active = true;
       document.documentElement.dataset.flying = '';
       window.getSelection()?.removeAllRanges();
+      // The text dissolves into a sweep of ASCII as you take the controls...
+      const main = document.querySelector('main');
+      if (main) asciiSweep(main, 'hide');
     };
 
     const land = () => {
@@ -100,6 +104,9 @@ export function useFlightControls(enabled: boolean) {
       Object.assign(held, released());
       touch = null;
       delete document.documentElement.dataset.flying;
+      // ...and is written back the same way when you let go.
+      const main = document.querySelector('main');
+      if (main) asciiSweep(main, 'show');
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
