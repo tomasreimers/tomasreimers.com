@@ -2,6 +2,7 @@ import './globals.scss'
 import type { Metadata, Viewport } from 'next'
 import { Lora } from 'next/font/google'
 import Script from 'next/script'
+import { OG_IMAGE } from './og-image'
 
 const font = Lora({ subsets: ['latin'] });
 
@@ -19,11 +20,15 @@ export const metadata: Metadata = {
     url: 'https://tomasreimers.com',
     siteName: 'Tomas Reimers',
     type: 'website',
+    locale: 'en_US',
+    images: [OG_IMAGE],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'Tomas Reimers',
     description: 'Founder. Software developer.',
+    creator: '@tomasreimers',
+    images: [OG_IMAGE],
   },
 }
 
