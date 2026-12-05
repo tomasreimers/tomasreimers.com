@@ -26,15 +26,7 @@ export default function CanvasBackground() {
   // The fly-through-the-stars easter egg is all motion, so it sits out reduced motion.
   const { flight } = useFlightControls(!prefersReducedMotion);
 
-  return <div className={s.canvas} style={{
-    position: "absolute", 
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    // Just to remove the textNodes from the element
-    display: "flex"
-  }}>
+  return <div className={s.canvas}>
     <Canvas
       camera={{ position: [0, 0, 0], fov: 60, near: 1, far: 2000 }}
       dpr={[1, 2]}
