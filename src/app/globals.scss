@@ -32,6 +32,13 @@ body {
 
   // Needs to match DARK_SKY_COLOR in ./stars/Background.tsx
   background: #010206;
+
+  // No rubber-band bounce past the page edges: it breaks the illusion of
+  // the sky (and flying through it).
+  overscroll-behavior: none;
+  // The text column's scrim bleeds past the sides on purpose; don't let it
+  // widen the page (phones would zoom out to fit it).
+  overflow-x: clip;
 }
 
 a {

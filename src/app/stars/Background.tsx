@@ -26,15 +26,7 @@ export default function CanvasBackground() {
   // The fly-through-the-stars easter egg is all motion, so it sits out reduced motion.
   const { flight } = useFlightControls(!prefersReducedMotion);
 
-  return <div className={s.canvas} style={{
-    position: "absolute", 
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    // Just to remove the textNodes from the element
-    display: "flex"
-  }}>
+  return <div className={s.canvas}>
     <Canvas
       camera={{ position: [0, 0, 0], fov: 60, near: 1, far: 2000 }}
       dpr={[1, 2]}
@@ -89,9 +81,9 @@ const ROTATION_AXIS = new THREE.Vector3(1, 1, 1).normalize();
 // current speed (scene units per second) and turn rates (radians per second).
 type Motion = { blend: number; speed: number; yawRate: number; pitchRate: number };
 
-// Piloting: cruise speed with no keys held, full thrust, and how fast the
+// Piloting: cruise speed, speed while a finger is held down, and how fast the
 // view turns (radians per second).
-const CRUISE_SPEED = 40;
+const CRUISE_SPEED = 70;
 const THRUST_SPEED = 150;
 const TURN_RATE = 1.1;
 const PITCH_RATE = 0.8;

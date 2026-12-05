@@ -5,11 +5,10 @@ import { useEffect, useRef } from 'react';
 // ---------------------------------------------------------------------------
 // Flight controls for the starfield easter egg.
 //
-// Keyboard: W thrusts, S brakes, A/D or Left/Right turn, Up/Down climb and
-// dive, Esc lands. With nothing held you cruise forward slowly. Nothing is
-// intercepted until a flight key starts a flight, and Up/Down only start one
-// when the page has nothing to scroll, so ordinary keyboard scrolling keeps
-// working.
+// Keyboard: WASD and the arrow keys do the same thing: W/Up climb, S/Down
+// dive, A/D or Left/Right turn, Esc lands. You always cruise forward. Any of these
+// keys takes off, including Up/Down (so they no longer scroll the page; Page
+// Up/Down, Space and the scroll wheel still do). Nothing else is intercepted.
 //
 // Touch: press and hold anywhere that isn't a link. A finger that moves
 // before the hold completes is a scroll, so that's left alone. While holding,
@@ -22,7 +21,7 @@ import { useEffect, useRef } from 'react';
 
 export type Flight = {
   active: boolean;
-  thrust: number; // -1 (brake) .. 1
+  thrust: number; // 0..1, from holding a finger down
   yaw: number; //    -1 (right) .. 1 (left)
   pitch: number; //  -1 (down) .. 1 (up)
 };
@@ -31,12 +30,13 @@ const IDLE_LANDING_MS = 4000;
 const HOLD_TO_FLY_MS = 350;
 const HOLD_SLOP_PX = 10;
 const TOUCH_DEADZONE = 0.08;
+const TOUCH_REACH = 1.6;
 
-type Control = 'forward' | 'back' | 'up' | 'down' | 'left' | 'right';
+type Control = 'up' | 'down' | 'left' | 'right';
 
 const KEYS: Record<string, Control> = {
-  KeyW: 'forward',
-  KeyS: 'back',
+  KeyW: 'up',
+  KeyS: 'down',
   ArrowUp: 'up',
   ArrowDown: 'down',
   KeyA: 'left',
@@ -48,10 +48,6 @@ const KEYS: Record<string, Control> = {
 function isEditable(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
-}
-
-function pageCanScroll() {
-  return document.documentElement.scrollHeight > window.innerHeight + 1;
 }
 
 function deadzone(v: number) {
@@ -66,7 +62,7 @@ export function useFlightControls(enabled: boolean) {
     if (!enabled) return;
 
     const f = flight.current;
-    const released = () => ({ forward: false, back: false, up: false, down: false, left: false, right: false });
+    const released = () => ({ up: false, down: false, left: false, right: false });
     const held: Record<Control, boolean> = released();
     // The finger doing the steering, and one still deciding between a hold
     // and a scroll.
@@ -76,15 +72,19 @@ export function useFlightControls(enabled: boolean) {
     let lastInput = 0;
 
     const syncKeys = () => {
-      f.thrust = (held.forward ? 1 : 0) - (held.back ? 1 : 0);
+      f.thrust = 0;
       f.yaw = (held.left ? 1 : 0) - (held.right ? 1 : 0);
       f.pitch = (held.up ? 1 : 0) - (held.down ? 1 : 0);
     };
 
+    // Finger left/right of centre turns, above/below climbs and dives. Full
+    // turn rate is reached well before the screen edge, so a thumb can reach it.
     const syncTouch = (x: number, y: number) => {
+      const steer = (offset: number, half: number) =>
+        Math.max(-1, Math.min(1, deadzone(offset / half) * TOUCH_REACH));
       f.thrust = 1;
-      f.yaw = -deadzone((x - window.innerWidth / 2) / (window.innerWidth / 2));
-      f.pitch = -deadzone((y - window.innerHeight / 2) / (window.innerHeight / 2));
+      f.yaw = -steer(x - window.innerWidth / 2, window.innerWidth / 2);
+      f.pitch = -steer(y - window.innerHeight / 2, window.innerHeight / 2);
     };
 
     const takeOff = () => {
@@ -110,12 +110,7 @@ export function useFlightControls(enabled: boolean) {
       }
       const dir = KEYS[event.code];
       if (!dir) return;
-      if (!f.active) {
-        // Up/Down still scroll the page whenever there's something to scroll.
-        const isVertical = event.code === 'ArrowUp' || event.code === 'ArrowDown';
-        if (isVertical && pageCanScroll()) return;
-        takeOff();
-      }
+      if (!f.active) takeOff();
       event.preventDefault();
       held[dir] = true;
       lastInput = performance.now();
