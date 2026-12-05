@@ -6,7 +6,7 @@
 
 html,
 body {
-  color: #98a5bf;
+  color: #b0bad0;
   // Font family is set by next/font (Lora) in layout.tsx
   line-height: 1.65;
 
@@ -30,8 +30,15 @@ body {
   align-items: center;
   justify-content: center;
 
-  // Needs to match ./nightsky/config.tsx#darkSkyColor
-  background: #020617;
+  // Needs to match DARK_SKY_COLOR in ./stars/Background.tsx
+  background: #010206;
+
+  // No rubber-band bounce past the page edges: it breaks the illusion of
+  // the sky (and flying through it).
+  overscroll-behavior: none;
+  // The text column's scrim bleeds past the sides on purpose; don't let it
+  // widen the page (phones would zoom out to fit it).
+  overflow-x: clip;
 }
 
 a {
@@ -42,4 +49,22 @@ a {
 ::selection {
   background: rgba(117, 133, 163, 0.4);
   color: white;
+}
+
+// While you're flying the starfield easter egg (see ./stars/flight.ts), the
+// text steps back so the sky can take over, and long presses stop selecting
+// text or opening callouts.
+main {
+  transition: opacity 0.8s ease;
+}
+
+html[data-flying] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+
+  main {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
