@@ -21,8 +21,8 @@ type Row = { cells: Cell[]; font: string };
 
 // A density ramp from faint to heavy.
 const RAMP = " .,:;-=+*x%#@";
-const DURATION_MS = 1100;
-const BAND_PX = 170;
+const DURATION_MS = 2400;
+const BAND_PX = 200;
 const FEATHER_PX = 24;
 const INK = '#cfe0ff';
 const GLOW = 'rgba(140, 180, 255, 0.9)';
@@ -66,19 +66,26 @@ function buildRows(rects: DOMRect[]) {
   return rows;
 }
 
+// The wipe is masked on each child of the text column rather than on the
+// column itself: masking the column would clip its soft background scrim
+// (which bleeds past its edges) into a hard dark box.
 function setMask(el: HTMLElement, mode: Mode, edgeX: number) {
-  // Element-local x of the wipe edge. Left of it the text is gone (hide) or
-  // back (show); right of it, the reverse.
-  const local = edgeX - el.getBoundingClientRect().left;
   const [before, after] = mode === 'hide' ? ['transparent', '#000'] : ['#000', 'transparent'];
-  const mask = `linear-gradient(90deg, ${before} ${local - FEATHER_PX}px, ${after} ${local + FEATHER_PX}px)`;
-  el.style.maskImage = mask;
-  el.style.setProperty('-webkit-mask-image', mask);
+  for (const child of Array.from(el.children) as HTMLElement[]) {
+    // Child-local x of the wipe edge. Left of it the text is gone (hide) or
+    // back (show); right of it, the reverse.
+    const local = edgeX - child.getBoundingClientRect().left;
+    const mask = `linear-gradient(90deg, ${before} ${local - FEATHER_PX}px, ${after} ${local + FEATHER_PX}px)`;
+    child.style.maskImage = mask;
+    child.style.setProperty('-webkit-mask-image', mask);
+  }
 }
 
 function clearMask(el: HTMLElement) {
-  el.style.maskImage = '';
-  el.style.removeProperty('-webkit-mask-image');
+  for (const child of Array.from(el.children) as HTMLElement[]) {
+    child.style.maskImage = '';
+    child.style.removeProperty('-webkit-mask-image');
+  }
 }
 
 /**
@@ -90,6 +97,8 @@ export function asciiSweep(el: HTMLElement, mode: Mode) {
 
   // Measure while the text is laid out and visible.
   el.style.visibility = '';
+  // The scrim behind the text fades along with the sweep.
+  el.style.setProperty('--scrim-opacity', mode === 'hide' ? '0' : '1');
   const bounds = el.getBoundingClientRect();
   const rows = buildRows(lineRects(el));
 
@@ -127,7 +136,8 @@ export function asciiSweep(el: HTMLElement, mode: Mode) {
   const handle = { cancel: finish };
   active = handle;
 
-  const draw = (now: number) => {
+  const draw = (timestamp?: number) => {
+    const now = typeof timestamp === 'number' ? timestamp : performance.now();
     // Time from the first frame's timestamp, so every reading comes from the
     // same (rAF) clock.
     if (start < 0) start = now;
