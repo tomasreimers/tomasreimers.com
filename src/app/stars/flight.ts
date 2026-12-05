@@ -6,10 +6,9 @@ import { useEffect, useRef } from 'react';
 // Flight controls for the starfield easter egg.
 //
 // Keyboard: W thrusts, S brakes, A/D or Left/Right turn, Up/Down climb and
-// dive, Esc lands. With nothing held you cruise forward slowly. Nothing is
-// intercepted until a flight key starts a flight, and Up/Down only start one
-// when the page has nothing to scroll, so ordinary keyboard scrolling keeps
-// working.
+// dive, Esc lands. With nothing held you cruise forward slowly. Any of these
+// keys takes off, including Up/Down (so they no longer scroll the page; Page
+// Up/Down, Space and the scroll wheel still do). Nothing else is intercepted.
 //
 // Touch: press and hold anywhere that isn't a link. A finger that moves
 // before the hold completes is a scroll, so that's left alone. While holding,
@@ -48,10 +47,6 @@ const KEYS: Record<string, Control> = {
 function isEditable(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
-}
-
-function pageCanScroll() {
-  return document.documentElement.scrollHeight > window.innerHeight + 1;
 }
 
 function deadzone(v: number) {
@@ -110,12 +105,7 @@ export function useFlightControls(enabled: boolean) {
       }
       const dir = KEYS[event.code];
       if (!dir) return;
-      if (!f.active) {
-        // Up/Down still scroll the page whenever there's something to scroll.
-        const isVertical = event.code === 'ArrowUp' || event.code === 'ArrowDown';
-        if (isVertical && pageCanScroll()) return;
-        takeOff();
-      }
+      if (!f.active) takeOff();
       event.preventDefault();
       held[dir] = true;
       lastInput = performance.now();
